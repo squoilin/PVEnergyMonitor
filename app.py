@@ -9,7 +9,7 @@ Usage:
 The dashboard shows:
   Positive axis: PV generation (line), self-consumed PV + grid import (stacked bars = demand)
   Negative axis: grid export to grid (bars)
-  KPIs: SCR and SPR for the selected period
+  KPIs: SCR and SSR for the selected period
 """
 
 import calendar
@@ -118,9 +118,9 @@ def _kpis(df):
     sc  = df["self_consumption_kwh"].sum(min_count=1)
     dem = df["demand_kwh"].sum(min_count=1)
     scr = (sc / pv  * 100) if (pd.notna(sc) and pd.notna(pv)  and pv  > 0) else None
-    spr = (sc / dem * 100) if (pd.notna(sc) and pd.notna(dem) and dem > 0) else None
+    ssr = (sc / dem * 100) if (pd.notna(sc) and pd.notna(dem) and dem > 0) else None
     return {"pv": pv, "import": imp, "export": exp, "sc": sc, "demand": dem,
-            "scr": scr, "spr": spr}
+            "scr": scr, "ssr": ssr}
 
 
 def _fmt(v, unit="kWh"):
@@ -133,6 +133,20 @@ def _fmt(v, unit="kWh"):
     return f"{v:.1f} kWh"
 
 
+# Reference SCR / SSR from 2025 (first complete year with PV).
+# Used to give indicative estimates when the selected period has no PV data.
+_ref2025 = DF[DF.index.year == 2025]
+_ref2025_kpi = _kpis(_ref2025)
+REF_SCR = _ref2025_kpi["scr"]
+REF_SSR = _ref2025_kpi["ssr"]
+
+# First timestamp with real PV generation (used to detect partial-coverage periods)
+PV_START = DF["pv_kwh"].first_valid_index()   # Europe/Brussels tz
+
+# All years present in the dataset (including incomplete current year)
+ALL_YEARS = list(range(DF.index.year.min(), DF.index.year.max() + 1))
+
+
 # ---------------------------------------------------------------------------
 # Dropdown helpers
 # ---------------------------------------------------------------------------
@@ -140,12 +154,14 @@ _MN = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
 
 
 def _yr_opts():
-    return [{"label": str(y), "value": y} for y in COMPLETE_YEARS]
+    return [{"label": str(y), "value": y} for y in ALL_YEARS]
 
 def _mo_opts(year):
     if year is None:
         return []
-    months = sorted(m for y, m in COMPLETE_MONTHS if y == year)
+    # Include any month that has at least one complete day (catches partial months
+    # like the current month at the end of the dataset).
+    months = sorted({d.month for d in COMPLETE_DAYS if d.year == year})
     return [{"label": _MN[m-1], "value": m} for m in months]
 
 def _day_opts(year, month):
@@ -242,8 +258,15 @@ app.layout = dbc.Container(
             dbc.Col(_kpi_card("Grid Import",          "kpi-imp"), xs=6, sm=4, md=2),
             dbc.Col(_kpi_card("Grid Export",          "kpi-exp"), xs=6, sm=4, md=2),
             dbc.Col(_kpi_card("Self-Cons. Ratio SCR", "kpi-scr"), xs=6, sm=6, md=2),
-            dbc.Col(_kpi_card("Self-Prod. Ratio SPR", "kpi-spr"), xs=6, sm=6, md=2),
+            dbc.Col(_kpi_card("Self-Sufficiency Ratio (SSR)", "kpi-ssr"), xs=6, sm=6, md=2),
         ], className="mb-3 g-2"),
+
+        # No-PV information banner
+        dbc.Row(dbc.Col(
+            dbc.Alert(id="notice-no-pv", color="info", is_open=False,
+                      className="mb-0 small py-2"),
+            width=12,
+        ), className="mb-3"),
 
         # Chart
         dbc.Row(dbc.Col(dbc.Card(dbc.CardBody(
@@ -272,8 +295,8 @@ app.layout = dbc.Container(
             html.Span("PV Generation = yellow line. ",
                       style={"color": C["pv"], "marginRight": "16px"}),
             html.Span(
-                "SCR = self-consumed PV / PV generated.  "
-                "SPR = self-consumed PV / total demand.",
+                "SCR (Self-Consumption Ratio) = self-consumed PV / PV generated.  "
+                "SSR (Self-Sufficiency Ratio) = self-consumed PV / total demand.",
                 style={"color": C["subtext"]},
             ),
         ]), className="mt-1")),
@@ -321,7 +344,9 @@ def sync_dropdowns(view, year, month):
     Output("kpi-imp", "children"),
     Output("kpi-exp", "children"),
     Output("kpi-scr", "children"),
-    Output("kpi-spr", "children"),
+    Output("kpi-ssr", "children"),
+    Output("notice-no-pv", "children"),
+    Output("notice-no-pv", "is_open"),
     Input("dd-view",  "value"),
     Input("dd-year",  "value"),
     Input("dd-month", "value"),
@@ -436,9 +461,31 @@ def update_dashboard(view, year, month, day):
         bargap=0.05 if view == "day" else 0.02,
     )
 
+    no_pv_text = ""
+    no_pv_open = False
+    partial_pv = len(df) > 0 and df.index[0] < PV_START
+    if partial_pv and REF_SCR is not None:
+        if not has_pv:
+            no_pv_text = (
+                f"No PV data for this period — demand shown equals grid import only. "
+                f"Reference values from 2025 (first complete year with PV): "
+                f"SCR \u2248 {REF_SCR:.1f}\u202f%,  SSR \u2248 {REF_SSR:.1f}\u202f%."
+            )
+        else:
+            no_pv_text = (
+                f"PV data only available from {PV_START.date()} — demand before that date "
+                f"equals grid import only (self-consumption unknown). "
+                f"SCR and SSR shown cover the full period and will be lower than "
+                f"steady-state values. "
+                f"Reference 2025 full-year values: "
+                f"SCR \u2248 {REF_SCR:.1f}\u202f%,  SSR \u2248 {REF_SSR:.1f}\u202f%."
+            )
+        no_pv_open = True
+
     return (fig,
             _fmt(kpi["pv"]), _fmt(kpi["demand"]), _fmt(kpi["import"]),
-            _fmt(kpi["export"]), _fmt(kpi["scr"], "%"), _fmt(kpi["spr"], "%"))
+            _fmt(kpi["export"]), _fmt(kpi["scr"], "%"), _fmt(kpi["ssr"], "%"),
+            no_pv_text, no_pv_open)
 
 
 if __name__ == "__main__":

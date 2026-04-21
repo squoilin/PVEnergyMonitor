@@ -97,6 +97,25 @@ Run order and key steps:
 Pre-PV period (before 2024-06-20): `pv_kwh` and `self_consumption_kwh` are NaN.
 Post-PV period, night slots: `pv_kwh` is 0 (no generation), not NaN.
 
+### Demand reconstruction
+
+`demand_kwh` is reconstructed from two directly-measured quantities:
+
+```
+self_consumption_kwh = clip(pv_kwh − grid_export_kwh, 0)   # PV consumed on-site
+demand_kwh           = grid_import_kwh + self_consumption_kwh
+```
+
+This is mathematically exact (energy balance): demand is whatever came from the grid plus whatever the PV system produced and consumed locally.
+
+**Pre-PV period (before 2024-06-20):** No PV system existed.
+`self_consumption_kwh` is NaN, so `demand_kwh = grid_import_kwh` exactly.
+This is the true demand — not an estimate — because the household had no local generation.
+
+**Consequence for SCR / SSR:** For periods without PV data, both ratios are undefined and display *N/A* in the dashboard.
+The dashboard shows reference SCR / SSR values computed from 2025 (the first complete year of PV operation) as an indicative comparison.
+These reference values are computed dynamically at dashboard startup from the parquet file.
+
 ### DST handling
 
 DST transition days have fewer (spring, 92 slots) or more (autumn, 100 slots) than the usual 96 fifteen-minute intervals per day. The "complete day" detector in `app.py` uses a threshold of ≥ 90 valid readings rather than exactly 96 to correctly classify DST transition days as complete.
@@ -112,9 +131,10 @@ DST transition days have fewer (spring, 92 slots) or more (autumn, 100 slots) th
 - **Chart layout:**
   - *Positive axis:* stacked bars – green (self-consumed PV) + blue (grid import) = total demand; golden-yellow line = PV generation.
   - *Negative axis:* red bars = grid export to network.
-- **KPI cards** for the selected period: PV generation, total demand, grid import, grid export, Self-Consumption Ratio (SCR) and Self-Production Ratio (SPR).
-- **SCR** = self-consumed PV / total PV generated (what fraction of your solar was used on-site).
-- **SPR** = self-consumed PV / total demand (what fraction of demand was covered by solar).
+- **KPI cards** for the selected period: PV generation, total demand, grid import, grid export, SCR and SSR.
+- **SCR** (Self-Consumption Ratio) = self-consumed PV / total PV generated — what fraction of your solar was used on-site rather than exported.
+- **SSR** (Self-Sufficiency Ratio) = self-consumed PV / total demand — what fraction of your total electricity demand was covered by the PV system.
+- When a period has no PV data (see below), SCR and SSR display **N/A** and an information banner shows reference values derived from 2025 (the first complete year with PV) as indicative estimates.
 
 ### Technology stack
 
