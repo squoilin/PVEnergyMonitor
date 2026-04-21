@@ -31,16 +31,16 @@ LOCAL_TZ  = "Europe/Brussels"
 PORT      = 8050
 
 C = {
-    "pv":          "#f7b731",   # golden yellow  - PV generation
-    "self_cons":   "#20bf6b",   # green          - self-consumed PV
-    "grid_import": "#4a90d9",   # blue           - grid import
-    "grid_export": "#fc5c65",   # red-orange     - grid export
-    "bg":          "#0f0f1a",
-    "card_bg":     "#16213e",
-    "panel_bg":    "#1a1a2e",
-    "text":        "#e8e8f0",
-    "subtext":     "#8888aa",
-    "border":      "#2a2a4e",
+    "pv":          "#e8a000",   # amber          - PV generation
+    "self_cons":   "#1a9e52",   # green          - self-consumed PV
+    "grid_import": "#2e78c8",   # blue           - grid import
+    "grid_export": "#e03040",   # red            - grid export
+    "bg":          "#f4f6f9",
+    "card_bg":     "#ffffff",
+    "panel_bg":    "#ffffff",
+    "text":        "#1a1a2e",
+    "subtext":     "#666688",
+    "border":      "#d0d4e0",
 }
 
 # ---------------------------------------------------------------------------
@@ -178,7 +178,7 @@ def _kpi_card(label, vid):
 # ---------------------------------------------------------------------------
 app = dash.Dash(
     __name__,
-    external_stylesheets=[dbc.themes.DARKLY],
+    external_stylesheets=[dbc.themes.FLATLY],
     title="PV Monitor - HAGIP",
     suppress_callback_exceptions=True,
 )
@@ -416,9 +416,9 @@ def update_dashboard(view, year, month, day):
         xfmt, dtick = "%b '%y", None
 
     fig.update_layout(
-        template="plotly_dark",
+        template="plotly_white",
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0.15)",
+        plot_bgcolor="rgba(240,243,248,0.6)",
         barmode="relative",
         title={"text": title_str, "font": {"size": 14, "color": C["text"]},
                "x": 0.01, "xanchor": "left"},
@@ -426,10 +426,10 @@ def update_dashboard(view, year, month, day):
                "gridcolor": C["border"], "showgrid": True, "linecolor": C["border"]},
         yaxis={"title": {"text": y_label, "font": {"size": 12}},
                "gridcolor": C["border"], "linecolor": C["border"],
-               "zeroline": True, "zerolinecolor": "#555"},
+               "zeroline": True, "zerolinecolor": "#aaaacc"},
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.01,
                 "xanchor": "left", "x": 0,
-                "bgcolor": "rgba(0,0,0,0.4)", "bordercolor": C["border"],
+                "bgcolor": "rgba(255,255,255,0.85)", "bordercolor": C["border"],
                 "borderwidth": 1, "font": {"size": 12}},
         margin={"l": 60, "r": 20, "t": 50, "b": 40},
         hovermode="x unified",
