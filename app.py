@@ -1,19 +1,34 @@
 #!/usr/bin/env python3
 """
-app.py - Interactive dashboard for PV system monitoring (HAGIP A1, 3 kWp).
+app.py - Interactive dashboard for PV system monitoring.
 
 Usage:
+    # Default (hagip, CSV):
     conda run -n data_processing python app.py
+
+    # Explicit parquet (backward-compatible, faster load):
+    conda run -n data_processing python app.py --parquet
+
+    # Custom data file (CSV or parquet, format auto-detected from extension):
+    conda run -n data_processing python app.py \\
+        --data-file /path/to/pv_manon_merged_30min.csv \\
+        --title "PV Manon" --subtitle "Enercoop + SunnyPortal data"
+
     then open http://localhost:8050
 
 The dashboard shows:
   Positive axis: PV generation (line), self-consumed PV + grid import (stacked bars = demand)
   Negative axis: grid export to grid (bars)
   KPIs: SCR and SSR for the selected period
+
+Non-15-min source data (e.g. 30-min) is automatically upsampled to 15-min by
+distributing energy evenly across the finer slots.
 """
 
+import argparse
 import calendar
 import math
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -24,9 +39,40 @@ import dash_bootstrap_components as dbc
 from dash import dcc, html, Input, Output, callback
 
 # ---------------------------------------------------------------------------
-# Configuration
+# CLI arguments
 # ---------------------------------------------------------------------------
-DATA_FILE = Path(__file__).parent / "data" / "merged_15min.parquet"
+_parser = argparse.ArgumentParser(description="PV monitoring dashboard")
+_parser.add_argument(
+    "--data-file", default=None,
+    help="Path to data file (.csv or .parquet). Overrides --parquet.",
+)
+_parser.add_argument(
+    "--parquet", action="store_true",
+    help="Load data/merged_15min.parquet instead of the default CSV.",
+)
+_parser.add_argument(
+    "--title", default="Solar PV Monitor - HAGIP A1",
+    help="Main dashboard title.",
+)
+_parser.add_argument(
+    "--subtitle", default="3 kWp system  |  smart-meter + SMA SunnyPortal data",
+    help="Dashboard subtitle shown below the title.",
+)
+# parse_known_args so Dash's own reloader flags don't cause errors
+_args, _ = _parser.parse_known_args()
+
+# Resolve data file path
+_BASE = Path(__file__).parent
+if _args.data_file is not None:
+    DATA_FILE = Path(_args.data_file)
+elif _args.parquet:
+    DATA_FILE = _BASE / "data" / "merged_15min.parquet"
+else:
+    DATA_FILE = _BASE / "data" / "merged_15min.csv"
+
+DASHBOARD_TITLE    = _args.title
+DASHBOARD_SUBTITLE = _args.subtitle
+
 LOCAL_TZ  = "Europe/Brussels"
 PORT      = 8050
 
@@ -46,8 +92,31 @@ C = {
 # ---------------------------------------------------------------------------
 # Load data at startup
 # ---------------------------------------------------------------------------
-print("Loading merged dataset ...", end="", flush=True)
-_DF_UTC = pd.read_parquet(DATA_FILE)
+print(f"Loading dataset from {DATA_FILE} ...", end="", flush=True)
+if DATA_FILE.suffix.lower() == ".parquet":
+    _DF_UTC = pd.read_parquet(DATA_FILE)
+else:
+    _DF_UTC = pd.read_csv(DATA_FILE, index_col=0, parse_dates=True)
+    # Ensure UTC-aware index
+    if _DF_UTC.index.tz is None:
+        _DF_UTC.index = pd.to_datetime(_DF_UTC.index, utc=True)
+    else:
+        _DF_UTC.index = _DF_UTC.index.tz_convert("UTC")
+
+# Auto-detect and normalise to 15-min resolution
+if len(_DF_UTC) > 1:
+    _detected_min = int(
+        (_DF_UTC.index[1] - _DF_UTC.index[0]).total_seconds() / 60
+    )
+else:
+    _detected_min = 15
+
+if _detected_min > 15 and _detected_min % 15 == 0:
+    _factor = _detected_min // 15
+    print(f" [upsampling {_detected_min}→15 min ×{_factor}]", end="", flush=True)
+    # Forward-fill then divide: distributes energy evenly over finer slots
+    _DF_UTC = _DF_UTC.resample("15min").ffill().div(_factor)
+
 DF = _DF_UTC.copy()
 DF.index = _DF_UTC.index.tz_convert(LOCAL_TZ)
 print(f" {len(DF):,} rows  ({DF.index.min().date()} -> {DF.index.max().date()})")
@@ -195,7 +264,7 @@ def _kpi_card(label, vid):
 app = dash.Dash(
     __name__,
     external_stylesheets=[dbc.themes.FLATLY],
-    title="PV Monitor - HAGIP",
+    title=DASHBOARD_TITLE,
     suppress_callback_exceptions=True,
 )
 
@@ -207,9 +276,9 @@ app.layout = dbc.Container(
 
         # Header
         dbc.Row(dbc.Col(html.Div([
-            html.H3("Solar PV Monitor - HAGIP A1",
+            html.H3(DASHBOARD_TITLE,
                     style={"fontWeight": 700, "marginBottom": 0}),
-            html.Small("3 kWp system  |  smart-meter + SMA SunnyPortal data",
+            html.Small(DASHBOARD_SUBTITLE,
                        style={"color": C["subtext"]}),
         ])), className="mb-4"),
 
