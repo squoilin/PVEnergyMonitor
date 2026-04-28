@@ -1,140 +1,106 @@
-# HAGIP A1 – PV Energy Monitor
+# PV Energy Monitor
 
-Interactive dashboard for a 3 kWp residential photovoltaic system in Belgium.
-The pipeline ingests three raw data sources, assembles a unified 15-minute time series, and serves it through a Dash web application.
+An interactive web dashboard for analysing residential photovoltaic systems.
+Point it at any pre-processed dataset and it will render PV generation, household demand and self-consumption across four time scales, from individual days up to a full multi-year overview.
 
 ---
 
 ## Repository layout
 
 ```
-hagip/
-├── process_data.py          # Data pipeline  (run first)
-├── app.py                   # Dashboard      (run second)
+PVEnergyMonitor/
+├── app.py                          # Dashboard (run this)
+├── process_data.py                 # Example data-preparation pipeline (HAGIP A1)
 ├── data/
-│   └── merged_15min.parquet # Output of process_data.py
-├── PV_data/
-│   └── sunnyportal_YYYY-MM-DD.csv   # SMA SunnyPortal exports (one file/day)
-└── smartmeter_data/
-    ├── hourly/              # Fluvius JSON exports (one file/month)
-    └── 541456700004361666_1SAG1100249031.csv   # Fluvius annual CSV
+│   ├── merged_15min.csv            # Example dataset – HAGIP A1 (Belgium, 3 kWp)
+│   └── pv_manon_merged_30min.csv   # Example dataset – PV Manon (France, ~3 kWp)
+├── PV_data/                        # Raw SunnyPortal exports used by process_data.py
+└── smartmeter_data/                # Raw smart-meter exports used by process_data.py
 ```
 
 ---
 
-## Data sources
+## Quick start
 
-### 1. Smart meter – JSON (hourly)
-- **Location:** `smartmeter_data/hourly/*.json`
-- **Format:** Fluvius API export; UTC-aware ISO-8601 timestamps (`MeasureDateTime`).
-- **Resolution:** 15 minutes (timestamps mark the *end* of each interval).
-- **Channels used:**
-  - `ReadingTypeId 1.8.0` – total grid import (kWh)
-  - `ReadingTypeId 2.8.0` – total grid export (kWh)
-- **Coverage:** 2021-12-31 → 2026-01-05
+### Prerequisites
 
-### 2. Smart meter – annual CSV
-- **Location:** `smartmeter_data/541456700004361666_1SAG1100249031.csv`
-- **Format:** Belgian Fluvius annual report; semicolon-separated; latin-1 encoding; date format `DD-MM-YY`.
-- **Resolution:** 15 minutes (timestamps mark the *end* of each interval).
-- **Channels used:** "Prélèvement Total" (import) and "Injection Total" (export).
-- **Coverage:** 2025-04-12 → 2026-04-14
+```bash
+pip install dash dash-bootstrap-components pyarrow plotly pandas
+```
 
-### 3. PV inverter – SunnyPortal CSV
-- **Location:** `PV_data/sunnyportal_YYYY-MM-DD.csv`
-- **Format:** SMA SunnyPortal daily export; German-style decimal comma; power in Watts; custom time format `HH.MM AM/PM`.
-- **Resolution:** varies – 5-minute on most days, 15-minute on some days.
-- **Timezone:** Europe/Berlin (identical to Europe/Brussels for DST purposes).
-- **Coverage:** 2024-04-13 (isolated test day) + 2024-06-20 → 2026-04-12
+Or with conda:
+
+```bash
+conda activate data_processing
+```
+
+### Launch with a built-in example dataset
+
+```bash
+# HAGIP A1 dataset (default)
+python app.py
+
+# PV Manon dataset
+python app.py \
+    --data-file data/pv_manon_merged_30min.csv \
+    --title "Solar PV Monitor - PV Manon" \
+    --subtitle "Enercoop + SunnyPortal data"
+```
+
+Then open **http://localhost:8050** in a browser.
+
+### Launch with your own dataset
+
+```bash
+python app.py \
+    --data-file /path/to/your_data.csv \
+    --title "My PV System" \
+    --subtitle "Optional subtitle"
+```
+
+A `.parquet` file can also be supplied; the format is auto-detected from the file extension.
 
 ---
 
-## Data processing (`process_data.py`)
+## Expected data format
 
-Run order and key steps:
+The dashboard reads any **CSV or Parquet** file with a UTC-aware datetime index and the five columns below.
+Time resolution can be anything from 5 minutes to 1 hour; the dashboard resamples internally to 15-minute slots.
 
-1. **Load smart meter JSON**
-   - Parses all `hourly/*.json` files.
-   - Filters to channels 1.8.0 and 2.8.0.
-   - Handles `None` consumption values (treated as zero).
-   - Converts timestamps to UTC using `tz_convert("UTC")`.
+| Column | Unit | Description |
+|--------|------|-------------|
+| *(index)* | UTC datetime | Timestamp of the *end* of each interval |
+| `grid_import_kwh` | kWh | Energy imported from the grid during the interval |
+| `grid_export_kwh` | kWh | Energy exported to the grid during the interval |
+| `pv_kwh` | kWh | PV generation during the interval (`NaN` before PV installation) |
+| `self_consumption_kwh` | kWh | PV energy consumed on-site (`NaN` when PV unavailable) |
+| `demand_kwh` | kWh | Total household demand during the interval |
 
-2. **Load smart meter CSV**
-   - Reads the annual Fluvius CSV (latin-1, semicolons, DD-MM-YY dates).
-   - Localises timestamps to `Europe/Brussels` in bulk using `DatetimeIndex.tz_localize()` with `ambiguous="infer"` to handle the autumn DST transition; falls back to `ambiguous=False` on failure.
-   - Converts to UTC.
+### Derived quantities
 
-3. **Merge smart meter sources**
-   - The JSON covers the older period; the CSV covers a more recent window with some overlap.
-   - The JSON is used up to the start date of the CSV; the CSV is used from that date onwards.
-   - The two halves are concatenated, and duplicate timestamps (overlap zone) are de-duplicated.
-
-4. **Load PV data**
-   - Reads every `sunnyportal_*.csv` file.
-   - Converts the proprietary `HH.MM AM/PM` time column to standard timestamps.
-   - Localises per-day to `Europe/Berlin` using bulk `DatetimeIndex.tz_localize()` with `ambiguous="infer", nonexistent="shift_forward"` to handle DST gaps.
-   - Resamples to a uniform **15-minute, right-labelled** grid using `resample("15min", closed="right", label="right").mean()` (handles both 5-min and 15-min source resolutions).
-   - Converts average power (W) to energy per slot: `kWh = W_avg × 0.25 / 1000`.
-
-5. **Merge and save**
-   - Outer-joins smart meter and PV data on the UTC index.
-   - Reindexes onto a gapless 15-minute UTC grid spanning the full dataset range.
-   - Derives two additional columns:
-     - `self_consumption_kwh = clip(pv_kwh − grid_export_kwh, 0)` – PV energy used on-site.
-     - `demand_kwh = grid_import_kwh + self_consumption_kwh` – reconstructed total household demand.
-   - Saves to `data/merged_15min.parquet` (UTC index, ~150 k rows).
-
-### Data quality notes
-
-| Column | NaN % | Reason |
-|--------|-------|--------|
-| `grid_import_kwh` | ~0 % | Smart meter covers entire period |
-| `grid_export_kwh` | ~0 % | Smart meter covers entire period |
-| `pv_kwh` | ~58 % | PV system installed mid-2024 only; nights also NaN |
-| `self_consumption_kwh` | ~58 % | Derived from PV; NaN before PV installation |
-| `demand_kwh` | ~0 % | Before PV: demand = grid import; after: sum |
-
-Pre-PV period (before 2024-06-20): `pv_kwh` and `self_consumption_kwh` are NaN.
-Post-PV period, night slots: `pv_kwh` is 0 (no generation), not NaN.
-
-### Demand reconstruction
-
-`demand_kwh` is reconstructed from two directly-measured quantities:
+The last two columns are computed from directly measured values:
 
 ```
-self_consumption_kwh = clip(pv_kwh − grid_export_kwh, 0)   # PV consumed on-site
+self_consumption_kwh = clip(pv_kwh - grid_export_kwh, 0)
 demand_kwh           = grid_import_kwh + self_consumption_kwh
 ```
 
-This is mathematically exact (energy balance): demand is whatever came from the grid plus whatever the PV system produced and consumed locally.
-
-**Pre-PV period (before 2024-06-20):** No PV system existed.
-`self_consumption_kwh` is NaN, so `demand_kwh = grid_import_kwh` exactly.
-This is the true demand — not an estimate — because the household had no local generation.
-
-**Consequence for SCR / SSR:** For periods without PV data, both ratios are undefined and display *N/A* in the dashboard.
-The dashboard shows reference SCR / SSR values computed from 2025 (the first complete year of PV operation) as an indicative comparison.
-These reference values are computed dynamically at dashboard startup from the parquet file.
-
-### DST handling
-
-DST transition days have fewer (spring, 92 slots) or more (autumn, 100 slots) than the usual 96 fifteen-minute intervals per day. The "complete day" detector in `app.py` uses a threshold of ≥ 90 valid readings rather than exactly 96 to correctly classify DST transition days as complete.
+Periods without a PV system: `pv_kwh` and `self_consumption_kwh` are `NaN`;
+`demand_kwh` reduces to `grid_import_kwh`.
 
 ---
 
-## Dashboard (`app.py`)
+## Dashboard features
 
-### Features
-
-- **Four time scales:** all data (monthly bars), year (daily bars), month (hourly bars), day (15-min average power in kW).
-- **Only complete periods are selectable:** a day is considered complete if it has ≥ 90 valid grid readings; a month requires all calendar days to be complete; a year requires all 12 months.
+- **Four time scales:** full dataset (monthly bars), year (daily bars), month (hourly bars), day (15-min average power in kW).
+- **Only complete periods are selectable:** a day requires >= 90 valid grid readings (handles DST transitions); a month requires all calendar days to be complete; a year requires all 12 months.
 - **Chart layout:**
   - *Positive axis:* stacked bars – green (self-consumed PV) + blue (grid import) = total demand; golden-yellow line = PV generation.
   - *Negative axis:* red bars = grid export to network.
-- **KPI cards** for the selected period: PV generation, total demand, grid import, grid export, SCR and SSR.
-- **SCR** (Self-Consumption Ratio) = self-consumed PV / total PV generated — what fraction of your solar was used on-site rather than exported.
-- **SSR** (Self-Sufficiency Ratio) = self-consumed PV / total demand — what fraction of your total electricity demand was covered by the PV system.
-- When a period has no PV data (see below), SCR and SSR display **N/A** and an information banner shows reference values derived from 2025 (the first complete year with PV) as indicative estimates.
+- **KPI cards** for the selected period: PV generation, total demand, grid import, grid export, **SCR** and **SSR**.
+  - **SCR** (Self-Consumption Ratio) = self-consumed PV / total PV generated — fraction of solar energy used on-site rather than exported.
+  - **SSR** (Self-Sufficiency Ratio) = self-consumed PV / total demand — fraction of total electricity demand covered by the PV system.
+- When SCR/SSR are undefined (no PV data), an information banner shows reference values from the first complete year of PV operation.
 
 ### Technology stack
 
@@ -149,24 +115,59 @@ DST transition days have fewer (spring, 92 slots) or more (autumn, 100 slots) th
 
 ---
 
-## How to run
+## Preparing your own data with `process_data.py`
 
-### Prerequisites
+`process_data.py` is a ready-to-use example pipeline that builds `data/merged_15min.csv` from three
+raw sources specific to the **HAGIP A1** household (Belgium). It illustrates the kind of processing
+needed to turn heterogeneous raw exports into the standard format accepted by the dashboard.
 
-All dependencies are in the `data_processing` conda environment:
+### Raw data sources (HAGIP A1)
+
+#### 1. Smart meter – JSON (hourly)
+- **Location:** `smartmeter_data/hourly/*.json`
+- **Format:** Fluvius API export; UTC-aware ISO-8601 timestamps (`MeasureDateTime`).
+- **Resolution:** 15 minutes (timestamps mark the *end* of each interval).
+- **Channels used:**
+  - `ReadingTypeId 1.8.0` – total grid import (kWh)
+  - `ReadingTypeId 2.8.0` – total grid export (kWh)
+- **Coverage:** 2021-12-31 to 2026-01-05
+
+#### 2. Smart meter – annual CSV
+- **Location:** `smartmeter_data/541456700004361666_1SAG1100249031.csv`
+- **Format:** Belgian Fluvius annual report; semicolon-separated; latin-1 encoding; date format `DD-MM-YY`.
+- **Resolution:** 15 minutes (timestamps mark the *end* of each interval).
+- **Channels used:** "Prelevement Total" (import) and "Injection Total" (export).
+- **Coverage:** 2025-04-12 to present
+
+#### 3. PV inverter – SunnyPortal CSV
+- **Location:** `PV_data/sunnyportal_YYYY-MM-DD.csv`
+- **Format:** SMA SunnyPortal daily export; German-style decimal comma; power in Watts; custom time format `HH.MM AM/PM`.
+- **Resolution:** varies – 5-minute on most days, 15-minute on some days.
+- **Timezone:** Europe/Berlin (identical to Europe/Brussels for DST purposes).
+- **Coverage:** 2024-04-13 (isolated test day) + 2024-06-20 to present
+
+### Processing steps
+
+1. **Load smart meter JSON** – parse all `hourly/*.json`, filter to channels 1.8.0 and 2.8.0, convert to UTC.
+
+2. **Load smart meter CSV** – parse the annual Fluvius CSV (latin-1, semicolons, `DD-MM-YY` dates),
+   localise to `Europe/Brussels` with `ambiguous="infer"` for DST, convert to UTC.
+
+3. **Merge smart meter sources** – join the JSON (older period) and CSV (recent period) on the UTC
+   index; de-duplicate the overlap.
+
+4. **Load PV data** – parse every `sunnyportal_*.csv`, convert proprietary timestamps to UTC,
+   resample to a uniform **15-minute right-labelled** grid, convert average power (W) to energy
+   (`kWh = W_avg * 0.25 / 1000`).
+
+5. **Merge and save** – outer-join smart meter and PV data; reindex onto a gapless 15-minute UTC
+   grid; derive `self_consumption_kwh` and `demand_kwh`; save to `data/merged_15min.csv`
+   (and optionally `.parquet`).
+
+### Running the pipeline
 
 ```bash
-conda activate data_processing
-# If packages are missing:
-pip install dash dash-bootstrap-components pyarrow plotly pandas
-```
-
-### Step 1 – Build the parquet file
-
-Run once (or whenever new data files are added):
-
-```bash
-conda run -n data_processing python process_data.py
+python process_data.py
 ```
 
 Expected output:
@@ -175,25 +176,27 @@ Expected output:
 Smart meter JSON : 115,664 rows
 Smart meter CSV  :  35,228 rows
 PV data          :  69,984 rows
-Saved data/merged_15min.parquet  (150,236 rows × 5 columns)
+Saved data/merged_15min.parquet  (150,236 rows x 5 columns)
 ```
 
-### Step 2 – Launch the dashboard
-
-```bash
-conda run -n data_processing python app.py
-```
-
-Then open **http://localhost:8050** in a browser.
-
----
-
-## Adding new data
+### Adding new raw data
 
 | Source | Action |
 |--------|--------|
 | New PV day | Drop the new `sunnyportal_YYYY-MM-DD.csv` into `PV_data/` |
 | New smart meter JSON | Drop the new monthly JSON into `smartmeter_data/hourly/` |
-| Updated annual CSV | Replace `smartmeter_data/541456700004361666_1SAG1100249031.csv` |
+| Updated annual CSV | Replace the existing CSV in `smartmeter_data/` |
 
-After adding files, re-run `process_data.py` to regenerate the parquet, then restart `app.py`.
+After adding files, re-run `process_data.py`, then restart `app.py`.
+
+### DST handling note
+
+DST transition days have fewer (spring, 92 slots) or more (autumn, 100 slots) than the usual 96
+fifteen-minute intervals per day. The "complete day" detector uses a threshold of >= 90 valid
+readings rather than exactly 96 to correctly classify DST transition days as complete.
+
+---
+
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
